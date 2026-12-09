@@ -717,9 +717,9 @@ def test_finalize_external_estimator_records_training_provenance(
     finalized_estimator = exp._get_final_model_from_pipeline(finalized)
 
     assert finalized._pycaret_training_provenance["training_index"].equals(exp.y.index)
-    assert finalized_estimator._pycaret_training_provenance[
-        "training_index"
-    ].equals(exp.y.index)
+    assert finalized_estimator._pycaret_training_provenance["training_index"].equals(
+        exp.y.index
+    )
     assert exp._is_estimator_finalized(finalized_estimator)
     assert not hasattr(external, "_pycaret_training_provenance")
 
@@ -767,9 +767,7 @@ def test_training_provenance_rejects_unknown_and_same_cutoff_histories(
     )
     external_pipeline.fit(y=exp.y_train, X=exp.X_train, fh=exp.fh)
     external_pipeline_estimator = exp._get_final_model_from_pipeline(external_pipeline)
-    assert not hasattr(
-        external_pipeline_estimator, "_pycaret_training_provenance"
-    )
+    assert not hasattr(external_pipeline_estimator, "_pycaret_training_provenance")
 
     with pytest.raises(ValueError, match="PyCaret training provenance"):
         exp._is_estimator_finalized(external_pipeline_estimator)
