@@ -61,7 +61,6 @@ from pycaret.internal.tunable import TunableMixin
 from pycaret.internal.validation import is_sklearn_cv_generator
 from pycaret.loggers.base_logger import BaseLogger
 from pycaret.utils._dependencies import _check_soft_dependencies
-from pycaret.utils.datetime import coerce_datetime_to_period_index
 from pycaret.utils.generic import MLUsecase, _resolve_dict_keys, highlight_setup
 from pycaret.utils.time_series import (
     TSApproachTypes,
@@ -2634,6 +2633,11 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
 
         with redirect_output(self.logger):
             pipeline_with_model.fit(data_y, data_X, **fit_kwargs)
+        final_model = self._get_final_model_from_pipeline(
+            pipeline=pipeline_with_model, check_is_fitted=True
+        )
+        self._attach_training_provenance(final_model, data_y)
+        self._attach_training_provenance(pipeline_with_model, data_y)
         model_fit_end = time.time()
 
         model_fit_time = np.array(model_fit_end - model_fit_start).round(2)
@@ -2654,11 +2658,6 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
                 )
 
             self.logger.info(f"_display_container: {len(self._display_container)}")
-
-        # Return the final model only. Rest of the pipeline will be added during finalize.
-        final_model = self._get_final_model_from_pipeline(
-            pipeline=pipeline_with_model, check_is_fitted=True
-        )
 
         if not model_only:
             return pipeline_with_model, model_fit_time
@@ -2784,6 +2783,9 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
         final_model = self._get_final_model_from_pipeline(
             pipeline=pipeline_with_model, check_is_fitted=refit
         )
+        if refit:
+            self._attach_training_provenance(final_model, data_y)
+
         return final_model, model_fit_time, model_results, avgs_dict
 
     def tune_model(
@@ -4427,18 +4429,19 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
             If model is finalized and was trained using exogenous variables and
             user does not provide exogenous variables for predictions.
         """
-        if self._setup_ran:
-            estimator_y, _ = self._get_cleaned_estimator_y_X(estimator=estimator)
-            if X is None:
-                if estimator_y.index.equals(self.y_train.index):
-                    # Condition (1)
-                    X = self.X_test
-                elif self.exogenous_present == TSExogenousPresent.YES:
-                    raise ValueError(
-                        "Model was trained with exogenous variables but you have "
-                        "not passed any for predictions. Please pass exogenous "
-                        "variables to make predictions."
-                    )
+        if (
+            self._setup_ran
+            and X is None
+            and self.exogenous_present == TSExogenousPresent.YES
+        ):
+            if not self._is_estimator_finalized(estimator):
+                X = self.X_test
+            else:
+                raise ValueError(
+                    "Model was trained with exogenous variables but you have "
+                    "not passed any for predictions. Please pass exogenous "
+                    "variables to make predictions."
+                )
 
         # Convert to None if empty dataframe ----
         # Some predict methods in sktime expect None (not an empty dataframe as
@@ -4541,6 +4544,16 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
             Test prediction metrics (if estimator has not been finalized) OR
             empty dictionary (if estimator has been finalized)
         """
+
+        if self._get_estimator_training_provenance(estimator) is None:
+            warnings.warn(
+                "Predictions were returned, but holdout metrics were skipped "
+                "because PyCaret training provenance was unavailable (missing, "
+                "invalid, stale, or mismatched).",
+                UserWarning,
+                stacklevel=2,
+            )
+            return {}
 
         if not self._is_estimator_finalized(estimator):
             # Impute the entire dataset
@@ -5537,48 +5550,65 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
 
         return X
 
-    def _get_cleaned_estimator_y_X(
-        self, estimator: BaseForecaster
-    ) -> Tuple[pd.Series, pd.DataFrame]:
-        """Some models like Prophet train on DatetimeIndex, but pycaret stores
-        all indices as PeriodIndex. This method will convert the y and X values of
-        the estimator from DatetimeIndex to PeriodIndex and return them. If the
-        index is not of type DatetimeIndex, then it returns the y and X values as is.
-
-        Note that this estimator data is different from the data used to train the
-        pipeline. Because of transformations in the pipeline, the estimator (y, X)
-        values may be different from the (self.y_train, self.X_train) or
-        (self.y, self.X) values passed to the pipeline.
+    def _attach_training_provenance(
+        self, estimator: BaseForecaster, data_y: pd.Series
+    ) -> None:
+        """Record the target index used for a successful PyCaret-managed fit.
 
         Parameters
         ----------
         estimator : BaseForecaster
-            Estimator whose y and X values have to be cleaned and returned
+            Fitted estimator to annotate
+        data_y : pd.Series
+            Target data supplied to the successful fit
 
-        Returns
-        -------
-        Tuple[pd.Series, pd.DataFrame]
-            Cleaned y and X values respectively
         """
+        fit_cutoff = estimator.cutoff
+        if fit_cutoff is None:
+            raise ValueError("Estimator must be fitted to determine its cutoff.")
 
-        orig_freq = None
-        if isinstance(estimator._y.index, pd.DatetimeIndex):
-            orig_freq = self.y_train.index.freq
-            clean_y = coerce_datetime_to_period_index(data=estimator._y, freq=orig_freq)
-            clean_X = coerce_datetime_to_period_index(data=estimator._X, freq=orig_freq)
-        else:
-            clean_y = estimator._y.copy()
-            if isinstance(estimator._X, pd.DataFrame):
-                clean_X = estimator._X.copy()
-            elif estimator._X is None:
-                clean_X = None
-            else:
-                raise ValueError(
-                    "Estimator's X is not of allowed type (Pandas DataFrame or None). "
-                    f"Got {type(estimator._X)}"
-                )
+        try:
+            setattr(
+                estimator,
+                "_pycaret_training_provenance",
+                {
+                    "version": 1,
+                    "training_index": data_y.index.copy(),
+                    "fit_cutoff": deepcopy(fit_cutoff),
+                },
+            )
+        except (AttributeError, TypeError) as exc:
+            raise TypeError(
+                f"Cannot attach PyCaret training provenance to fitted "
+                f"{type(estimator).__name__}. Forecasting estimators used by "
+                "PyCaret must allow custom attributes."
+            ) from exc
 
-        return clean_y, clean_X
+    def _get_estimator_training_provenance(
+        self, estimator: BaseForecaster
+    ) -> Optional[Dict[str, Any]]:
+        """Return valid provenance for an estimator fitted by this experiment."""
+        provenance = getattr(estimator, "_pycaret_training_provenance", None)
+        if not isinstance(provenance, dict) or provenance.get("version") != 1:
+            return None
+
+        training_index = provenance.get("training_index")
+        fit_cutoff = provenance.get("fit_cutoff")
+        current_cutoff = estimator.cutoff
+        if (
+            not isinstance(training_index, pd.Index)
+            or not isinstance(fit_cutoff, pd.Index)
+            or not isinstance(current_cutoff, pd.Index)
+            or not current_cutoff.equals(fit_cutoff)
+        ):
+            return None
+
+        if not training_index.equals(self.y_train.index) and not training_index.equals(
+            self.y.index
+        ):
+            return None
+
+        return provenance
 
     def _is_estimator_finalized(self, estimator: BaseForecaster) -> bool:
         """Checks to see if the estimator has been finalized or not.
@@ -5597,27 +5627,25 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
         Raises
         ------
         ValueError
-            The training data for the estimator matches neither the train dataset
-            nor the full dataset.
+            Training provenance is missing, invalid, stale, or does not match this
+            experiment's train or full dataset.
         """
 
-        estimator_y, _ = self._get_cleaned_estimator_y_X(estimator=estimator)
-        if len(estimator_y) == len(self.y_train) and np.all(
-            estimator_y.index == self.y_train.index
-        ):
-            return False
-        elif len(estimator_y) == len(self.y) and np.all(
-            estimator_y.index == self.y.index
-        ):
-            return True
-        else:
+        provenance = self._get_estimator_training_provenance(estimator)
+        if provenance is None:
             raise ValueError(
-                "\nData used to train model does not match either train nor full dataset ."
-                "This condition should not have occurred. "
-                "\nPlease file a report issue on GitHub with a reproducible example of "
-                "how this condition was generated."
-                "\nhttps://github.com/sktime/pycaret/issues/new/choose"
+                "Cannot determine whether this estimator was fitted on the "
+                "training or full dataset because its PyCaret training provenance "
+                "is missing, invalid, stale, or does not match this experiment. "
+                "Externally fitted and legacy estimators must be refitted with "
+                "create_model() or finalize_model() before using workflows that "
+                "require this distinction."
             )
+
+        training_index = provenance["training_index"]
+        if training_index.equals(self.y_train.index):
+            return False
+        return True
 
     def _get_y_X_used_for_training(
         self, estimator: BaseForecaster
@@ -5811,12 +5839,16 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
             The pipeline with the correct memory based on the estimator
         """
 
-        pipeline_to_use = (
+        if estimator is self.pipeline:
+            return self.pipeline
+        if estimator is self.pipeline_fully_trained:
+            return self.pipeline_fully_trained
+
+        return (
             self.pipeline_fully_trained
             if self._is_estimator_finalized(estimator)
             else self.pipeline
         )
-        return pipeline_to_use
 
 
 def _validate_split_requested(split: str):

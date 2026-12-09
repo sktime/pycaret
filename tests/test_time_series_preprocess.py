@@ -627,9 +627,7 @@ def test_scale_exo(load_uni_exo_data_target, method):
 
 
 def test_pipeline_after_finalizing(load_pos_and_neg_data_missing):
-    """After finalizing the model, the data memory in the Forecasting Pipeline
-    must match with the memory in the model used in the pipeline (last step of pipeline)
-    """
+    """A reloaded finalized model retains provenance and can still predict."""
     data = load_pos_and_neg_data_missing
 
     exp = TSForecastingExperiment()
@@ -642,14 +640,266 @@ def test_pipeline_after_finalizing(load_pos_and_neg_data_missing):
     exp.save_model(final, "my_model")
     loaded_model = exp.load_model("my_model")
 
-    # Check if pipeline data index (ForecastingPipeline) matches up with
-    # the actual model data
-    assert len(loaded_model._y.index) == len(
-        loaded_model.steps[-1][1].steps[-1][1]._y.index
+    # Full-pipeline persistence wraps the fitted pipeline once more.
+    estimator = loaded_model.steps[-1][1].steps[-1][1]
+    assert estimator._pycaret_training_provenance["training_index"].equals(exp.y.index)
+    final_estimator = exp._get_final_model_from_pipeline(estimator)
+    assert final_estimator._pycaret_training_provenance["training_index"].equals(
+        exp.y.index
     )
-    assert np.array_equal(
-        loaded_model._y.index, loaded_model.steps[-1][1].steps[-1][1]._y.index
+
+    predictions = exp.predict_model(loaded_model)
+    expected_index = exp.y.index[-FH:].shift(FH)
+    assert predictions.index.equals(expected_index)
+
+
+def test_training_provenance_lifecycle_and_model_only_persistence(
+    load_pos_and_neg_data_missing, tmp_path, monkeypatch
+):
+    """Provenance is attached after fitting and survives model-only serialization."""
+    from sktime.forecasting.naive import NaiveForecaster
+
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=load_pos_and_neg_data_missing,
+        fh=12,
+        numeric_imputation_target="drift",
+        verbose=False,
     )
+
+    blueprint = NaiveForecaster()
+    model = exp.create_model(blueprint, cross_validation=False, verbose=False)
+
+    assert not hasattr(blueprint, "_pycaret_training_provenance")
+    train_provenance = model._pycaret_training_provenance
+    assert train_provenance["version"] == 1
+    assert train_provenance["training_index"].equals(exp.y_train.index)
+    assert train_provenance["fit_cutoff"].equals(model.cutoff)
+    assert not exp._is_estimator_finalized(model)
+
+    final = exp.finalize_model(model)
+    final_estimator = exp._get_final_model_from_pipeline(final)
+    assert final._pycaret_training_provenance["training_index"].equals(exp.y.index)
+    assert final_estimator._pycaret_training_provenance["training_index"].equals(
+        exp.y.index
+    )
+    assert exp._is_estimator_finalized(final_estimator)
+    assert model._pycaret_training_provenance["training_index"].equals(
+        exp.y_train.index
+    )
+
+    monkeypatch.chdir(tmp_path)
+    exp.save_model(model, "model_only", model_only=True, verbose=False)
+    loaded_model = exp.load_model("model_only", verbose=False)
+    assert loaded_model._pycaret_training_provenance["training_index"].equals(
+        exp.y_train.index
+    )
+
+
+def test_finalize_external_estimator_records_training_provenance(
+    load_pos_and_neg_data_missing,
+):
+    """Finalization records provenance without modifying the external estimator."""
+    from sktime.forecasting.naive import NaiveForecaster
+
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=load_pos_and_neg_data_missing,
+        fh=12,
+        numeric_imputation_target="drift",
+        verbose=False,
+    )
+
+    external = NaiveForecaster().fit(exp.y_train.fillna(0))
+    assert not hasattr(external, "_pycaret_training_provenance")
+
+    finalized = exp.finalize_model(external)
+    finalized_estimator = exp._get_final_model_from_pipeline(finalized)
+
+    assert finalized._pycaret_training_provenance["training_index"].equals(exp.y.index)
+    assert finalized_estimator._pycaret_training_provenance["training_index"].equals(
+        exp.y.index
+    )
+    assert exp._is_estimator_finalized(finalized_estimator)
+    assert not hasattr(external, "_pycaret_training_provenance")
+
+
+def test_training_provenance_rejects_unknown_and_same_cutoff_histories(
+    load_pos_and_neg_data_missing,
+):
+    """Missing provenance or an incomplete history cannot be inferred from cutoff."""
+    from sktime.forecasting.naive import NaiveForecaster
+
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=load_pos_and_neg_data_missing,
+        fh=12,
+        numeric_imputation_target="drift",
+        verbose=False,
+    )
+
+    external = NaiveForecaster().fit(exp.y_train.fillna(0))
+    assert external.cutoff.equals(exp.y_train.index[-1:])
+    with pytest.raises(ValueError, match="PyCaret training provenance"):
+        exp._is_estimator_finalized(external)
+
+    class NoProvenanceAttributeForecaster(NaiveForecaster):
+        def __setattr__(self, name, value):
+            if name == "_pycaret_training_provenance":
+                raise AttributeError("custom attributes are disabled")
+            super().__setattr__(name, value)
+
+    restricted = NoProvenanceAttributeForecaster().fit(exp.y_train.fillna(0))
+    with pytest.raises(TypeError, match="Cannot attach PyCaret training provenance"):
+        exp._attach_training_provenance(restricted, exp.y_train)
+
+    model = exp.create_model("naive", cross_validation=False, verbose=False)
+    provenance = model._pycaret_training_provenance
+    provenance["training_index"] = exp.y_train.index[1:]
+    assert provenance["fit_cutoff"].equals(model.cutoff)
+    with pytest.raises(ValueError, match="PyCaret training provenance"):
+        exp._is_estimator_finalized(model)
+
+    from pycaret.utils.time_series.forecasting.pipeline import _add_model_to_pipeline
+
+    external_pipeline = _add_model_to_pipeline(
+        pipeline=exp.pipeline, model=NaiveForecaster()
+    )
+    external_pipeline.fit(y=exp.y_train, X=exp.X_train, fh=exp.fh)
+    external_pipeline_estimator = exp._get_final_model_from_pipeline(external_pipeline)
+    assert not hasattr(external_pipeline_estimator, "_pycaret_training_provenance")
+
+    with pytest.raises(ValueError, match="PyCaret training provenance"):
+        exp._is_estimator_finalized(external_pipeline_estimator)
+
+    with pytest.warns(
+        UserWarning, match="Predictions were returned, but holdout metrics were skipped"
+    ):
+        predictions = exp.predict_model(external_pipeline, verbose=False)
+    assert predictions.index.equals(exp.y_test.index)
+    assert predictions.columns.tolist() == ["y_pred"]
+
+
+def test_get_pipeline_to_use_recognizes_internal_pipelines(
+    load_pos_and_neg_data_missing,
+):
+    """Internal experiment pipelines bypass provenance checks; external models do not."""
+    from sktime.forecasting.naive import NaiveForecaster
+
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=load_pos_and_neg_data_missing,
+        fh=12,
+        numeric_imputation_target="drift",
+        verbose=False,
+    )
+
+    assert not hasattr(exp.pipeline, "_pycaret_training_provenance")
+    assert exp._get_pipeline_to_use(exp.pipeline) is exp.pipeline
+    assert (
+        exp._get_pipeline_to_use(exp.pipeline_fully_trained)
+        is exp.pipeline_fully_trained
+    )
+
+    external = NaiveForecaster().fit(exp.y_train.fillna(0))
+    with pytest.raises(ValueError, match="PyCaret training provenance"):
+        exp._get_pipeline_to_use(external)
+
+
+def test_training_provenance_distinguishes_histories_with_same_cutoff():
+    import pandas as pd
+    from sktime.forecasting.naive import NaiveForecaster
+
+    train_index = pd.period_range("2000-01", periods=4, freq="M")
+    full_index = pd.period_range("1999-12", periods=5, freq="M")
+    train_y = pd.Series(range(4), index=train_index)
+    full_y = pd.Series(range(5), index=full_index)
+
+    exp = TSForecastingExperiment()
+    exp.data = pd.DataFrame({"target": full_y})
+    exp.target_param = "target"
+    exp.idx = [train_index, full_index.difference(train_index)]
+    assert exp.y_train.index.equals(train_index)
+    assert exp.y.index.equals(full_index)
+
+    train_model = NaiveForecaster().fit(train_y)
+    full_model = NaiveForecaster().fit(full_y)
+    assert train_model.cutoff.equals(full_model.cutoff)
+
+    exp._attach_training_provenance(train_model, train_y)
+    exp._attach_training_provenance(full_model, full_y)
+    assert not exp._is_estimator_finalized(train_model)
+    assert exp._is_estimator_finalized(full_model)
+
+
+def test_cv_training_provenance_requires_refit(load_pos_and_neg_data_missing):
+    """Only the final CV refit receives PyCaret training provenance."""
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=load_pos_and_neg_data_missing,
+        fh=12,
+        numeric_imputation_target="drift",
+        verbose=False,
+    )
+
+    refitted = exp.create_model(
+        "naive", fold=2, cross_validation=True, refit=True, verbose=False
+    )
+    assert refitted._pycaret_training_provenance["training_index"].equals(
+        exp.y_train.index
+    )
+
+    not_refitted = exp.create_model(
+        "naive", fold=2, cross_validation=True, refit=False, verbose=False
+    )
+    assert not hasattr(not_refitted, "_pycaret_training_provenance")
+
+
+def test_training_provenance_is_invalidated_by_update(load_pos_and_neg_data_missing):
+    """An update that advances the public cutoff makes recorded provenance stale."""
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=load_pos_and_neg_data_missing,
+        fh=12,
+        numeric_imputation_target="drift",
+        verbose=False,
+    )
+    model = exp.create_model("naive", cross_validation=False, verbose=False)
+    model.update(y=exp.y_test.fillna(0))
+
+    with pytest.raises(ValueError, match="stale"):
+        exp._is_estimator_finalized(model)
+
+
+@pytest.mark.parametrize("index_type", ["PeriodIndex", "DatetimeIndex", "RangeIndex"])
+def test_training_provenance_preserves_supported_index_types(
+    load_pos_and_neg_data_missing, index_type
+):
+    import pandas as pd
+
+    data = load_pos_and_neg_data_missing.copy()
+    if index_type == "PeriodIndex":
+        index = pd.period_range("2000-01", periods=len(data), freq="M")
+    elif index_type == "DatetimeIndex":
+        index = pd.date_range("2000-01-01", periods=len(data), freq="MS")
+    else:
+        index = pd.RangeIndex(len(data))
+    data.index = index
+
+    exp = TSForecastingExperiment()
+    exp.setup(
+        data=data,
+        fh=12,
+        seasonal_period=1,
+        numeric_imputation_target="drift",
+        verbose=False,
+    )
+    model = exp.create_model("naive", cross_validation=False, verbose=False)
+
+    training_index = model._pycaret_training_provenance["training_index"]
+    assert type(training_index) is type(exp.y_train.index)
+    assert training_index.equals(exp.y_train.index)
+    assert not exp._is_estimator_finalized(model)
 
 
 def test_no_transform_noexo(load_pos_and_neg_data_missing):
