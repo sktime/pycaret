@@ -96,7 +96,7 @@ optional-dependencies.analysis = [
 ]
 # dev - the developer dependency set, for contributors
 optional-dependencies.dev = [
-  "mypy>=1,<2.5",
+  "mypy>=1,<2.6",
   "pyproject-fmt<3",
   "ruff<0.18",
 ]
