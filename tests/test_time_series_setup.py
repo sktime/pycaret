@@ -108,6 +108,22 @@ def test_splitter_pass_cv_object(load_pos_and_neg_data):
     assert num_folds == expected
 
 
+def test_splitter_pass_cv_object_as_fold(load_pos_and_neg_data):
+    """Tests the number of folds when a `sktime` cv splitter is passed to fold"""
+
+    from sktime.split import ExpandingWindowSplitter
+
+    from pycaret.time_series import setup
+
+    fh = np.arange(1, 13)
+    fold = ExpandingWindowSplitter(initial_window=72, step_length=12, fh=fh)
+
+    exp_name = setup(data=load_pos_and_neg_data, fold=fold, fh=fh)
+
+    y_train = exp_name.get_config("y_train")
+    assert exp_name.get_config("fold_param") == fold.get_n_splits(y=y_train)
+
+
 @pytest.mark.parametrize("fold, fh, fold_strategy", _setup_args_raises)
 def test_setup_raises(fold, fh, fold_strategy, load_pos_and_neg_data):
     """Tests conditions that raise an error due to lack of data"""

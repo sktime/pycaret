@@ -1044,13 +1044,12 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
             )
 
         if self.fold_strategy in possible_time_series_fold_strategies:
-            # Number of folds
-            self.fold_param = self.fold
-            self.fold_generator = self.get_fold_generator(fold=self.fold_param)
+            self.fold_generator = self.get_fold_generator(fold=self.fold)
         else:
             self.fold_generator = self.fold_strategy
-            # Number of folds
-            self.fold_param = self.fold_strategy.get_n_splits(y=self.y_train)
+
+        # Number of folds
+        self.fold_param = self.fold_generator.get_n_splits(y=self.y_train)
 
         return self
 
