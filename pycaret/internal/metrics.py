@@ -166,7 +166,7 @@ class ScorerWithErrorScore(_Scorer):
         estimator,
         X,
         y_true,
-        sample_weight=None,
+        **kwargs,
     ):
         """Evaluate decision function output for X relative to y_true.
 
@@ -187,8 +187,8 @@ class ScorerWithErrorScore(_Scorer):
             Gold standard target values for X. These must be class labels,
             not decision function values.
 
-        sample_weight : array-like, optional (default=None)
-            Sample weights.
+        **kwargs : dict
+            Metadata provided by scikit-learn for this scoring call.
 
         Returns
         -------
@@ -202,7 +202,7 @@ class ScorerWithErrorScore(_Scorer):
                 estimator=estimator,
                 X=X,
                 y_true=y_true,
-                sample_weight=sample_weight,
+                **kwargs,
             )
         except Exception:
             warnings.warn(
