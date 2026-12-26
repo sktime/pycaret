@@ -875,6 +875,9 @@ class _UnsupervisedExperiment(_TabularExperiment, Preprocessor):
             if estimator.__class__.__name__ == "Pipeline":
                 data = self._prepare_dataset(data)
             else:
+                # The setup pipeline was fitted without ignored features.
+                if self._fxs["Ignore"]:
+                    data = data.drop(columns=self._fxs["Ignore"], errors="ignore")
                 data = self.pipeline.transform(data)
 
         # Select features to use
