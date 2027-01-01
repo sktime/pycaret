@@ -1226,8 +1226,9 @@ def plot_model(
         is figure then data.
 
 
-    verbose: bool, default = True
-        Unused for now
+    verbose: bool, default = False
+        Print troubleshooting advice if Plotly rendering fails. Rendering
+        errors emit a RuntimeWarning regardless of this setting.
 
 
     display_format: str, default = None

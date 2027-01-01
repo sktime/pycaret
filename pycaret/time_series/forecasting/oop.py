@@ -3986,8 +3986,12 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
                     except ValueError as exception:
                         self.logger.error("Visual met error during rendering")
                         self.logger.error(exception)
+                        warnings.warn(
+                            f"Plotly rendering failed: {exception}",
+                            RuntimeWarning,
+                            stacklevel=3,
+                        )
                         if verbose:
-                            print(exception)
                             print(
                                 "When data exceeds a certain threshold (determined by "
                                 "`big_data_threshold`), the renderer is switched to a "
@@ -4102,8 +4106,9 @@ class TSForecastingExperiment(_TSSupervisedExperiment, TSForecastingPreprocessor
             is figure then data.
 
 
-        verbose: bool, default = True
-            Unused for now
+        verbose: bool, default = False
+            Print troubleshooting advice if Plotly rendering fails. Rendering
+            errors emit a RuntimeWarning regardless of this setting.
 
 
         display_format: str, default = None
