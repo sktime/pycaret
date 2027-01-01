@@ -1,3 +1,4 @@
+import runpy
 import sys
 
 import pytest
@@ -27,7 +28,10 @@ def test_classification_create_api():
 
     # create api
     pycaret.classification.create_api(lr, "blood_api")
-    assert 1 == 1
+    namespace = runpy.run_path("blood_api.py")
+    assert "/predict" in namespace["app"].openapi()["paths"]
+    assert namespace["input_model"]() is not None
+    assert namespace["output_model"]().prediction is not None
 
 
 def test_regression_create_api():
@@ -47,4 +51,7 @@ def test_regression_create_api():
 
     # create api
     pycaret.regression.create_api(lr, "boston_api")
-    assert 1 == 1
+    namespace = runpy.run_path("boston_api.py")
+    assert "/predict" in namespace["app"].openapi()["paths"]
+    assert namespace["input_model"]() is not None
+    assert namespace["output_model"]().prediction is not None
