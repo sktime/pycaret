@@ -382,3 +382,22 @@ def test_plot_final_model_exo():
 
     # Also, plotting without explicit passing X should also pass
     exp.plot_model()
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"verbose": True}])
+def test_plot_model_warns_on_render_failure(monkeypatch, kwargs):
+    """A failed render should be visible even with default verbosity."""
+    from plotly.graph_objects import Figure
+
+    exp = TSForecastingExperiment()
+    exp.setup(data=_data_with_without_period_index[0], fh=12, fold=2, verbose=False)
+
+    def fail_render(self, **kwargs):
+        raise ValueError("renderer unavailable")
+
+    # The test suite normally skips the display path.
+    monkeypatch.setenv("PYCARET_TESTING", "0")
+    monkeypatch.setattr(Figure, "show", fail_render)
+    message = "Plotly rendering failed: renderer unavailable"
+    with pytest.warns(RuntimeWarning, match=message):
+        exp.plot_model(**kwargs)
