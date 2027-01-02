@@ -139,7 +139,7 @@ Guidelines for any project.
   files in `docs/` of that PR:
   ```markdown
   ## Preview
-  - https://omniload--<PR>.org.readthedocs.build/path/to/file.html
+  - https://py-caret--<PR>.org.readthedocs.build/path/to/file.html
   ```
 - End public-facing communications (replies, reviews, and PR descriptions)
   with an italic disclaimer.
