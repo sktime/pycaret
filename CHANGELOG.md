@@ -8,4 +8,3 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Agents:** Vendored the `general` agent skill from `metagestalt/glim` and referenced it from `AGENTS.md`.
